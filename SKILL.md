@@ -289,20 +289,64 @@ interpretation.
 
 ## Setup
 
-Every time this skill triggers, your first action is:
+Every time this skill triggers, your first action is this one block. It
+installs pyswisseph, finds THIS skill's own folder, copies both scripts
+into the working directory, and checks that they compute:
 
 ```bash
-pip install pyswisseph --break-system-packages -q 2>&1 | tail -1
+# Set SKILL_DIR to the "Base directory for this skill" line shown when
+# this skill loaded. If no such line was shown, leave it empty.
+SKILL_DIR=""
+WORK=/home/claude   # on a local machine, any writable folder works
+SRC=""
+for d in "$SKILL_DIR" /mnt/skills/user/timepoetry-ephemeris \
+         "$HOME/.claude/skills/timepoetry-ephemeris"; do
+  if [ -n "$d" ] && [ -f "$d/scripts/astro_core.py" ] \
+     && grep -qx 'name: timepoetry-ephemeris' "$d/SKILL.md" 2>/dev/null; then
+    SRC="$d/scripts"; break
+  fi
+done
+echo "scripts from: ${SRC:-NOT FOUND}"
+pip install --use-pep517 pyswisseph --break-system-packages -q 2>&1 | grep -v WARNING | tail -1
+mkdir -p "$WORK"
+rm -f "$WORK/astro_core.py" "$WORK/chart_engine.py"
+[ -n "$SRC" ] && cp "$SRC/astro_core.py" "$SRC/chart_engine.py" "$WORK/"
+cd "$WORK" && python3 -c "
+import sys; sys.path.insert(0, '$WORK')
+import swisseph as swe; print('swisseph', swe.version)
+swe.set_ephe_path('')
+from astro_core import get_position
+print('check:', get_position(swe.julday(1991, 8, 6, 16.0), 0)['formatted'])
+"
 ```
 
-(In Claude Code or other local environments, a plain
-`pip install pyswisseph` may be what's needed.)
+**The output must show three things: `scripts from:` followed by a real
+path, a swisseph version, and `check: 13°41' Leo`** (the Sun in the
+worked-example chart below). If any of them is missing or different,
+STOP. Tell the user the ephemeris didn't load and show the error. Do not
+answer from memory and do not substitute another library.
 
-Then verify:
+(`--use-pep517` matters: on some Debian-based systems, a plain
+`pip install pyswisseph` compiles and then crashes at the install step.
+In a local virtual environment, drop `--break-system-packages`.)
+
+Find the scripts through this skill's own folder, never by searching. The
+folder depends on the platform: some announce it as "Base directory for
+this skill" when the skill loads; claude.ai has used
+`/mnt/skills/user/<name>/`; Claude Code uses `~/.claude/skills/<name>/`.
+The `name:` check makes sure the folder belongs to this skill and not to
+another ephemeris skill with near-identical scripts. Never glob for
+`*/scripts/...`: glob order is arbitrary and has picked the wrong skill
+before. Old copies are deleted before copying, so a stale script from an
+earlier run can't pass the check.
+
+Then, in Python:
 
 ```python
+import sys; sys.path.insert(0, '/home/claude')   # or your WORK folder
 import swisseph as swe
 swe.set_ephe_path('')  # Uses built-in Moshier ephemeris
+from astro_core import *
 ```
 
 The Moshier ephemeris is accurate to ~1 arcsecond for modern dates. More
@@ -380,13 +424,9 @@ personalized file.
 ## Chart Engine Usage
 
 ```python
-# Locate and copy the chart engine (path depends on the skill's installed name)
-import glob, shutil
-src = glob.glob('/mnt/skills/user/*/scripts/chart_engine.py')[0]
-shutil.copy(src, '/home/claude/chart_engine.py')
-
+# chart_engine.py was already copied by the Setup block (this skill's own folder, no glob)
 import sys
-sys.path.insert(0, '/home/claude')
+sys.path.insert(0, '/home/claude')   # or your WORK folder
 from chart_engine import compute_chart, print_chart, compute_tier2_aspects, compute_sect
 
 # Worked example — the public announcement of the World Wide Web:
@@ -477,37 +517,45 @@ are — Uranian astrology is its own school, not a universal layer.
 
 ## Core Operations (from astro_core.py)
 
-Read `scripts/astro_core.py` for the full function library. Here's
-what's available:
+Read `scripts/astro_core.py` for the full function library. Call these
+tested functions rather than writing your own search loops: improvised
+event detection is where wrong station dates and misplaced lunations come
+from. Here's what's available:
 
 ### Position Lookup
 ```python
-def get_position(year, month, day, hour_ut, planet):
-    """Returns (longitude, latitude, distance, speed_long, speed_lat, speed_dist)"""
-    jd = swe.julday(year, month, day, hour_ut)
-    return swe.calc_ut(jd, planet)[0]
+jd = swe.julday(1991, 8, 6, 16.0)   # hour is UT
+p = get_position(jd, swe.SUN)     # or PLANETS['Sun'], or 0
+# -> dict: lon, lat, dist, speed, sign, deg_in_sign, retrograde, formatted
 ```
 
-The speed component (index 3) tells you direction: positive = direct,
-negative = retrograde.
+`speed` < 0 means retrograde. If you call `swe.calc_ut` directly, it
+returns `(values, flags)`, and speed is `values[3]`.
 
 ### Degree Crossing Finder (Ingresses, Exact Aspects)
-Use bisection search. Start with 1-day steps, narrow to ~1-second
-precision. See `find_crossing` in astro_core.py. (If the user asks how an
-ingress date was found, show them this — it's genuinely elegant.)
+Bisection search: 1-day steps, narrowed to ~1-second precision. Call
+`find_crossings(planet_id, target_deg, start_jd, end_jd)`. (If the user
+asks how an ingress date was found, show them this — it's genuinely
+elegant.)
 
 ### Station Finder (Retrograde/Direct)
-Stations occur where speed crosses zero. See `find_stations` in
-astro_core.py.
+Stations occur where speed crosses zero. Call
+`find_stations(planet_id, start_jd, end_jd)`.
 
 ### Void of Course Moon
 Moon is void of course from its last major aspect in the current sign
-until it enters the next sign. See `void_of_course` in astro_core.py.
+until it enters the next sign. Call `void_of_course_moon(jd)`.
 
 ### Lunar Phases
 New Moon = Sun-Moon conjunction (0°). Full Moon = Sun-Moon opposition
-(180°). Quarters at 90° and 270°. Search for exact Sun-Moon angular
-separation crossings.
+(180°). Quarters at 90° and 270°. Call
+`find_lunar_phases(start_jd, end_jd, phase_target)` (0 = New,
+90 = First Quarter, 180 = Full, 270 = Last Quarter).
+
+### Local Time
+Results come back in UT. For the user's clock, call
+`jd_to_local(jd, 'America/Toronto')` (any IANA zone name), which applies
+daylight saving. Don't add or subtract hours by hand.
 
 ## Stored Charts
 

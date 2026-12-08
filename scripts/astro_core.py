@@ -3,7 +3,7 @@ astro_core.py — Swiss Ephemeris helper library for the ephemeris skill.
 
 Read this file when the skill triggers. It contains tested, reusable functions
 for all standard astrological computations. Install pyswisseph first:
-    pip install pyswisseph --break-system-packages -q
+    pip install --use-pep517 pyswisseph --break-system-packages -q
 
 Usage:
     import swisseph as swe
@@ -76,20 +76,35 @@ def format_degree(lon):
     return f"{degrees}°{minutes:02d}' {SIGNS[sign_idx]}"
 
 
-def jd_to_datetime(jd, tz_offset=0):
-    """Convert Julian Day to a readable datetime string. tz_offset in hours."""
+def jd_to_utc(jd):
+    """Convert Julian Day (UT) to a timezone-aware UTC datetime."""
     y, m, d, h = swe.revjul(jd)
-    h += tz_offset
-    hours = int(h)
-    minutes = int((h - hours) * 60)
-    seconds = int(((h - hours) * 60 - minutes) * 60)
-    # Handle day overflow from tz adjustment
-    return f"{y}-{m:02d}-{d:02d} {hours:02d}:{minutes:02d}:{seconds:02d}"
+    # Round to the nearest second so 21:30:00 doesn't print as 21:29:59.
+    return datetime(y, m, d, tzinfo=timezone.utc) + timedelta(seconds=round(h * 3600))
+
+
+def jd_to_datetime(jd, tz_offset=0):
+    """
+    Convert Julian Day to a readable datetime string at a FIXED offset (hours).
+    Rolls the date correctly across midnight. A fixed offset is wrong half the
+    year anywhere with daylight saving; for real local time use jd_to_local.
+    """
+    dt = jd_to_utc(jd) + timedelta(hours=tz_offset)
+    return dt.strftime('%Y-%m-%d %H:%M:%S')
+
+
+def jd_to_local(jd, tz_name):
+    """
+    Convert JD to local time in an IANA zone ('America/Toronto',
+    'Europe/London', ...), daylight saving applied. Returns a datetime.
+    """
+    from zoneinfo import ZoneInfo
+    return jd_to_utc(jd).astimezone(ZoneInfo(tz_name))
 
 
 def jd_to_datetime_et(jd):
-    """Convert JD to Eastern Time string (UTC-5, ignoring DST for simplicity)."""
-    return jd_to_datetime(jd, tz_offset=-5)
+    """Convert JD to US/Canadian Eastern time string, EDT/EST correctly applied."""
+    return jd_to_local(jd, 'America/New_York').strftime('%Y-%m-%d %I:%M %p %Z')
 
 
 # ─── DEGREE CROSSING FINDER ─────────────────────────────────
